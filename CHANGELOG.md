@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - ResourceGroup can be used as a context manager to apply several changes in one request
+- KV can be used as a context manager to send several writes in one request, KV.update() is implemented
 
 ### Changed
 

@@ -35,6 +35,16 @@ class KV(dict):
         $ kv.namespace = '/foo/bar'
         $ list(kv.items()) -> [('key', 'val')] # keys in /foo/baz not visible
 
+    Every write is sent to LINSTOR immediately. To send several writes in a single request, use the KV as a
+    context manager. Reads inside the block already see the new values; the writes are sent when the
+    outermost block exits. The writes of a block that raises are dropped and the previous content restored,
+    also in a nested block whose exception is caught::
+
+        $ with linstor.KV('myKV') as kv:
+        $     kv['a'] = '1'
+        $     kv['b'] = '2'
+        $     del kv['c']
+
     :param str name: The name of the KV-store. It acts as a unique handle.
     :param str namespace: A UNIX-like file system path.
     :param bool cached: A KV can be backed by a python dict as a caching layer. As of now has to be True.
@@ -55,6 +65,10 @@ class KV(dict):
         self.client = _Client(uri)
         self._existing_client = existing_client
         self._rw_to_linstor = rw_to_linstor
+        # (cache, pending sets, pending deletes) as they were when each open ``with`` block was entered
+        self._batch_saved = []
+        self._pending_set = {}
+        self._pending_del = set()
         self._import()
         self._set_ns(namespace)
 
@@ -63,8 +77,48 @@ class KV(dict):
             return self._existing_client
         return linstor.MultiLinstor(self.client.uri_list, self.client.timeout, self.client.keep_alive)
 
+    def __enter__(self):
+        self._batch_saved.append((dict(super(KV, self).items()), dict(self._pending_set), set(self._pending_del)))
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        cache, pending_set, pending_del = self._batch_saved.pop()
+        if exc_type is not None:
+            # also for a nested block whose exception is caught by an outer one
+            self._restore_cache(cache)
+            self._pending_set, self._pending_del = pending_set, pending_del
+            return False
+        if self._batch_saved:
+            return False
+
+        pending_set, self._pending_set = self._pending_set, {}
+        pending_del, self._pending_del = self._pending_del, set()
+        try:
+            self._modify_linstor_kv(pending_set, list(pending_del))
+        except linstor.LinstorError:
+            self._restore_cache(cache)
+            raise
+        return False
+
+    def _restore_cache(self, cache):
+        super(KV, self).clear()
+        super(KV, self).update(cache)
+
+    def _modify_linstor_kv(self, set_props, delete_props):
+        if not self._rw_to_linstor or not (set_props or delete_props):
+            return
+        with self._get_connection() as lin:
+            rs = lin.keyvaluestore_modify(self._name, property_dict=set_props or None,
+                                          delete_props=delete_props or None)
+            if not rs[0].is_success():
+                raise linstor.LinstorError('Could not modify kv {}: {}'.format(self._name, rs[0]))
+
     # keys are expected to be expanded
     def _set_linstor_kv(self, k, v):
+        if self._batch_saved:
+            self._pending_del.discard(k)
+            self._pending_set[k] = v
+            return
         if not self._rw_to_linstor:
             return
         with self._get_connection() as lin:
@@ -76,13 +130,20 @@ class KV(dict):
     # we could check for an iterable, but a str is also iterable, be explicit, we only have one list-caller
     # still, we want that special case for a list, it is a lot more efficient (see clear()).
     def _del_linstor_kv(self, k, is_list_like=False):
-        if not self._rw_to_linstor:
-            return
-
         if is_list_like:
             delete_props = list(k)  # allows e.g., tuples
         else:
             delete_props = [k]
+
+        if self._batch_saved:
+            for key in delete_props:
+                self._pending_set.pop(key, None)
+                if key in self._batch_saved[0][0]:
+                    self._pending_del.add(key)
+            return
+        if not self._rw_to_linstor:
+            return
+
         with self._get_connection() as lin:
             rs = lin.keyvaluestore_modify(self._name, property_dict=None, delete_props=delete_props)
             if not rs[0].is_success():
@@ -218,7 +279,9 @@ class KV(dict):
         return d
 
     def update(self, *args, **kwargs):
-        raise NotImplementedError
+        with self:
+            for k, v in dict(*args, **kwargs).items():
+                self.__setitem__(k, v)
 
     def values(self):
         for _, v in self.items():
