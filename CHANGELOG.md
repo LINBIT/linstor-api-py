@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - RPM: upgrading or removing the package no longer leaves empty directories behind
+- resource_dfn_clone: clone errors that the controller returns as a plain list of api call responses
+  (all of them since linstor-server 1.36.0) no longer break CloneStarted.messages
 
 ## [1.30.0] - 2026-11-16
 

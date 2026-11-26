@@ -2178,7 +2178,30 @@ class Linstor(object):
             "POST", _pquote("/v1/resource-definitions/{}/clone", src_name),
             body
         )
-        return result[0] if result else None
+        return self._clone_started(src_name, clone_name, result[0].data_v1) if result else None
+
+    @classmethod
+    def _clone_started(cls, src_name, clone_name, rest_data):
+        """
+        Controllers answer a failed clone request with a plain list of api call responses instead of a
+        clone started object: always since linstor-server 1.36.0, before that only for some errors, e.g. an unknown
+        source resource. Such a list is wrapped, so that callers always find the errors in CloneStarted.messages.
+
+        :param str src_name: source resource name of the request
+        :param Optional[str] clone_name: clone resource name of the request
+        :param Union[dict[str,Any], list[dict[str,Any]]] rest_data: parsed body of the clone response
+        :return:
+        :rtype: CloneStarted
+        """
+        if isinstance(rest_data, list):
+            name = clone_name if clone_name else "__invalid_name__"
+            rest_data = {
+                "location": _pquote("/v1/resource-definitions/{}/clone/{}", src_name, name),
+                "source_name": src_name,
+                "clone_name": name,
+                "messages": rest_data
+            }
+        return CloneStarted(rest_data)
 
     def resource_dfn_clone_status(self, src_name, clone_name):
         """
