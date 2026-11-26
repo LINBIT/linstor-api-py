@@ -39,6 +39,7 @@ deb:
 	debuild -i -us -uc -b
 
 # it is up to you (or the buildenv) to provide a distri specific setup.cfg
+.PHONY: rpm
 rpm: gensrc
 	$(PYTHON) setup.py bdist_rpm
 
