@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- CbtSession: `started_at` and `expires_at`, when the controller finishes an idle CBT session on its own
+
 ### Changed
 
 - snapshot_cbt_session_start: `node_name` is optional, without it the controller picks the node

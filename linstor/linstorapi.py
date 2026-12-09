@@ -3776,6 +3776,11 @@ class Linstor(object):
         Starts a CBT session: restores the CBT snapshot into a temporary resource that is readable (read-only) on the
         given node and opens the snapshot for snapshot_cbt_extents. Finish it with snapshot_cbt_session_finish.
 
+        The controller finishes a session on its own if it is idle for longer than the property
+        Cbt/SessionIdleTimeout (like "90s" or "40m", default "30m"): no extents request, none of its devices open.
+        Showing the session does not count. Requests for such a session fail like those for a snapshot without
+        session. See CbtSession.expires_at.
+
         :param str rsc_name: Name of the resource.
         :param str snapshot_name: Name of a snapshot created with cbt=True.
         :param Optional[str] node_name: Node where the snapshot's data has to be readable. If None, the controller
@@ -3795,7 +3800,8 @@ class Linstor(object):
 
     def snapshot_cbt_session_show(self, rsc_name, snapshot_name):
         """
-        Shows the CBT session of the snapshot.
+        Shows the CBT session of the snapshot. Showing is no activity of the session: it does not keep an idle
+        session from being finished by the controller (property Cbt/SessionIdleTimeout), see CbtSession.expires_at.
 
         :param str rsc_name: Name of the resource.
         :param str snapshot_name: Name of the snapshot.

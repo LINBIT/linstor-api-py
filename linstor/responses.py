@@ -373,6 +373,30 @@ class CbtSession(RESTMessageResponse):
         """
         return [CbtSessionVolume(x) for x in self._rest_data.get("volumes", [])]
 
+    @property
+    def started_at(self):
+        """
+        Start of the session, None if the controller does not report it (linstor-server 1.36.0-beta.1).
+
+        :rtype: Optional[datetime]
+        """
+        if "started_at" in self._rest_data:
+            return datetime.fromtimestamp(self._rest_data["started_at"] / 1000)
+        return None
+
+    @property
+    def expires_at(self):
+        """
+        When the controller finishes the session on its own if it has no activity until then. Extents requests
+        postpone it, as does a device of the session that is open; showing the session does not.
+        None if the idle timeout (property Cbt/SessionIdleTimeout) is disabled or the controller has none.
+
+        :rtype: Optional[datetime]
+        """
+        if "expires_at" in self._rest_data:
+            return datetime.fromtimestamp(self._rest_data["expires_at"] / 1000)
+        return None
+
 
 class CbtExtent(RESTMessageResponse):
     """
