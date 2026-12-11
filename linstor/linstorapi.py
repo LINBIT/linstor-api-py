@@ -3769,22 +3769,26 @@ class Linstor(object):
             body
         )
 
-    def snapshot_cbt_session_start(self, rsc_name, snapshot_name, node_name):
+    def snapshot_cbt_session_start(self, rsc_name, snapshot_name, node_name=None):
         """
         Starts a CBT session: restores the CBT snapshot into a temporary resource that is readable (read-only) on the
         given node and opens the snapshot for snapshot_cbt_extents. Finish it with snapshot_cbt_session_finish.
 
         :param str rsc_name: Name of the resource.
         :param str snapshot_name: Name of a snapshot created with cbt=True.
-        :param str node_name: Node where the snapshot's data has to be readable.
+        :param Optional[str] node_name: Node where the snapshot's data has to be readable. If None, the controller
+            picks a node holding the snapshot; the node of the returned CbtSession tells which one.
         :return: A list containing the CbtSession, or the ApiCallResponses of a failure.
         :rtype: list[Union[CbtSession, ApiCallResponse]]
         """
         self._require_version("1.30.0", msg="CBT sessions not supported by server")
+        body = {}
+        if node_name is not None:
+            body["node"] = node_name
         return self._rest_request(
             apiconsts.API_CRT_CBT_SESSION,
             "POST", _pquote("/v1/resource-definitions/{}/snapshots/{}/cbt-session", rsc_name, snapshot_name),
-            {"node": node_name}
+            body
         )
 
     def snapshot_cbt_session_show(self, rsc_name, snapshot_name):

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- snapshot_cbt_session_start: `node_name` is optional, without it the controller picks the node
+
 ### Fixed
 
 - RPM: upgrading or removing the package no longer leaves empty directories behind
