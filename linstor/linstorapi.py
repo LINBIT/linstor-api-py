@@ -840,13 +840,9 @@ class Linstor(object):
         # sent: over a plain HTTP connection it would be transmitted in plaintext, so only attach
         # it on a secure connection unless the user explicitly opted in via allow_insecure.
         self._http_headers.pop("Authorization", None)
-        if self._auth_token:
-            if is_https or self.allow_insecure:
-                self._http_headers["Authorization"] = "Bearer " + self._auth_token
-            else:
-                sys.stderr.write(
-                    "Warning: not sending auth token over insecure connection to {h}, "
-                    "use --allow-insecure-auth to override.\n".format(h=self._ctrl_host))
+        send_auth_token = is_https or self.allow_insecure
+        if self._auth_token and send_auth_token:
+            self._http_headers["Authorization"] = "Bearer " + self._auth_token
 
         try:
             self._rest_conn.connect()
@@ -855,6 +851,12 @@ class Linstor(object):
             if is_https:
                 hosturl = "linstor+ssl://" + _join_host_port(url.hostname, port)
             raise LinstorNetworkError("Unable to connect to {hp}: {err}".format(hp=hosturl, err=err))
+
+        # Warn only after connecting, so the stopped controllers of a controller list stay quiet.
+        if self._auth_token and not send_auth_token:
+            sys.stderr.write(
+                "Warning: not sending auth token over insecure connection to {h}, "
+                "use --allow-insecure-auth to override.\n".format(h=self._ctrl_host))
 
         self._ctrl_version = self.controller_version()
         if not self._ctrl_version.rest_api_version.startswith("1") or \
