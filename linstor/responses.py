@@ -632,8 +632,6 @@ class NodeConnection(RESTMessageResponse):
         if self.flags:
             d["flags"] = self.flags
         if self.properties:
-            print("self properties:")
-            print(self.properties)
             d["props"] = [{"key": x, "value": v} for x, v in self.properties.items()]
         return d
 

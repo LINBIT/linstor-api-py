@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - resource_dfn_clone: clone errors that the controller returns as a plain list of api call responses
   (all of them since linstor-server 1.36.0) no longer break CloneStarted.messages
 - connect() no longer warns about not sending the auth token to controllers it cannot reach
+- NodeConnection.data_v0 no longer prints debug lines to stdout for connections with properties
 
 ## [1.30.0] - 2026-11-16
 
