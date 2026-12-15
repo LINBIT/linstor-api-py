@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.30.1] - 2026-12-15
+
 ### Added
 
 - CbtSession: `started_at` and `expires_at`, when the controller finishes an idle CBT session on its own

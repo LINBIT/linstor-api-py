@@ -1,3 +1,17 @@
+python-linstor (1.30.1-1) experimental; urgency=medium
+
+  [ Rene Peinthor ]
+  * Let the RPM own its directories
+  * Accept clone errors returned as a list of api call responses
+  * snapshot_cbt_session_start: make node_name optional
+  * NodeConnection.data_v0: remove debug prints
+  * Add started_at and expires_at to CbtSession
+
+  [ Ryan Ronnander ]
+  * connect: warn about the auth token only after connecting
+
+ -- Rene Peinthor <rene.peinthor@linbit.com>  Tue, 15 Dec 2026 09:38:54 +0000
+
 python-linstor (1.30.0-1) experimental; urgency=medium
 
   [ Liang Li ]
