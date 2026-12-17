@@ -1874,14 +1874,34 @@ class Volume(RESTMessageResponse):
         return self._rest_data.get("device_path")
 
     @property
+    def definition_size(self):
+        """
+        Size of the volume definition in KiB, the size the volume is supposed to have.
+
+        :return: Size of the volume definition in KiB, None if the controller is older than linstor-server 1.36.0
+        :rtype: Optional[int]
+        """
+        return self._rest_data.get("definition_size_kib")
+
+    @property
     def allocated_size(self):
         return self._rest_data.get('allocated_size_kib')
 
     @property
     def usable_size(self):
-        if self.drbd_data:
-            return self.drbd_data.usable_size
-        return None
+        """
+        Size of the device of the volume in KiB, as reported by the satellite.
+
+        Controllers older than linstor-server 1.36.0 do not return it for the volume itself, the usable size of the DRBD
+        layer is used for them.
+
+        :return: Usable size in KiB, None if it is not known
+        :rtype: Optional[int]
+        """
+        usable_size = self._rest_data.get("usable_size_kib")
+        if usable_size is None and self.drbd_data:
+            usable_size = self.drbd_data.usable_size
+        return usable_size
 
     @property
     def flags(self):

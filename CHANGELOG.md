@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ResourceGroup can be used as a context manager to apply several changes in one request
 - KV can be used as a context manager to send several writes in one request, KV.update() is implemented
+- Volume: `definition_size`, the size of the volume definition (linstor-server 1.36.0 or newer, else None)
 
 ### Changed
 
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so long-running clients keep working when the controller replaces the satellite token
 - ResourceGroup.property_dict returns a dict whose in-place changes are sent to the controller, use
   `dict(rg.property_dict)` for a local copy
+- Volume: `usable_size` is also set for volumes without DRBD (linstor-server 1.36.0 or newer)
 
 ### Fixed
 

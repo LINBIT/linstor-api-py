@@ -1,7 +1,8 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from linstor import ApiCallResponse, sharedconsts
-from linstor.responses import AuthToken, CbtExtents, CbtSession, ErrorReportPage, ResourceResponse, SelectFilter
+from linstor.responses import AuthToken, CbtExtents, CbtSession, ErrorReportPage, ResourceResponse, SelectFilter, \
+    Volume
 
 
 class TestResponses(unittest.TestCase):
@@ -143,6 +144,49 @@ class TestResponses(unittest.TestCase):
         self.assertEqual(True, open_state.data_v0["open"])
         self.assertIsNone(unknown_state.open)
         self.assertNotIn("open", unknown_state.data_v0)
+
+    def test_volume_sizes(self):
+        vlm = Volume({
+            "volume_number": 0,
+            "definition_size_kib": 1048576,
+            "allocated_size_kib": 4096,
+            "usable_size_kib": 1048576,
+            "layer_data_list": [{"type": "STORAGE", "data": {"allocated_size_kib": 4096, "usable_size_kib": 1048576}}]
+        })
+
+        self.assertEqual(1048576, vlm.definition_size)
+        self.assertEqual(4096, vlm.allocated_size)
+        self.assertEqual(1048576, vlm.usable_size)
+
+    def test_volume_sizes_of_older_controllers(self):
+        # linstor-server < 1.36.0: no definition size, the usable size is only part of the layer data
+        vlm_storage = Volume({
+            "volume_number": 0,
+            "allocated_size_kib": 4096,
+            "layer_data_list": [{"type": "STORAGE", "data": {"allocated_size_kib": 4096, "usable_size_kib": 1048576}}]
+        })
+        self.assertIsNone(vlm_storage.definition_size)
+        self.assertEqual(4096, vlm_storage.allocated_size)
+        self.assertIsNone(vlm_storage.usable_size)
+
+        vlm_drbd = Volume({
+            "volume_number": 0,
+            "allocated_size_kib": 1052672,
+            "layer_data_list": [
+                {
+                    "type": "DRBD",
+                    "data": {
+                        "drbd_volume_definition": {"volume_number": 0, "minor_number": 1000},
+                        "device_path": "/dev/drbd1000",
+                        "allocated_size_kib": 1052672,
+                        "usable_size_kib": 1048576
+                    }
+                },
+                {"type": "STORAGE", "data": {"allocated_size_kib": 1052672, "usable_size_kib": 1052672}}
+            ]
+        })
+        self.assertIsNone(vlm_drbd.definition_size)
+        self.assertEqual(1048576, vlm_drbd.usable_size)
 
     def test_select_filter_diskless_pools_and_nodes(self):
         select_filter = SelectFilter({
