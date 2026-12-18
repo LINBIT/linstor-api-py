@@ -22,6 +22,61 @@ _MODIFY_ARGS = {
 }
 
 
+class _PropertyDict(dict):
+    """
+    Property dict of a ResourceGroup that forwards each in-place change to it.
+    """
+
+    def __init__(self, resource_group, props):
+        super(_PropertyDict, self).__init__(props)
+        self._resource_group = resource_group
+
+    def __reduce__(self):
+        # copy, deepcopy and pickle give a plain dict instead of re-sending every key via __setitem__
+        return dict, (dict(self),)
+
+    def __setitem__(self, k, v):
+        self._resource_group._change_properties({k: v}, [])
+        super(_PropertyDict, self).__setitem__(k, v)
+
+    def __delitem__(self, k):
+        if k not in self:
+            raise KeyError(k)
+        self._resource_group._change_properties({}, [k])
+        super(_PropertyDict, self).__delitem__(k)
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+    def update(self, *args, **kwargs):
+        props = dict(*args, **kwargs)
+        self._resource_group._change_properties(props, [])
+        super(_PropertyDict, self).update(props)
+
+    def setdefault(self, k, default=None):
+        if k not in self:
+            self[k] = default
+        return self[k]
+
+    def pop(self, k, *default):
+        if k not in self:
+            return super(_PropertyDict, self).pop(k, *default)
+        v = self[k]
+        del self[k]
+        return v
+
+    def popitem(self):
+        if not self:
+            raise KeyError('popitem(): dictionary is empty')
+        k = list(self)[-1]
+        return k, self.pop(k)
+
+    def clear(self):
+        self._resource_group._change_properties({}, list(self))
+        super(_PropertyDict, self).clear()
+
+
 class ResourceGroup(object):
     """
     A LINSTOR resource group, created on the controller if it does not exist yet.
@@ -94,28 +149,41 @@ class ResourceGroup(object):
         if not self._batch_saved:
             self._apply()
 
-    def _pending_property_dict(self):
-        if "_property_dict" not in self._pending:
-            self._pending["_property_dict"] = dict(self._property_dict or {})
-        return self._pending["_property_dict"]
+    def _change_properties(self, set_props, delete_props):
+        pending_set = self._pending.setdefault("_set_props", {})
+        pending_delete = self._pending.setdefault("_delete_props", [])
+        for k, v in set_props.items():
+            pending_set[k] = v
+            if k in pending_delete:
+                pending_delete.remove(k)
+        for k in delete_props:
+            pending_set.pop(k, None)
+            # a key only set in this batch never reached the controller
+            if k in (self._property_dict or {}) and k not in pending_delete:
+                pending_delete.append(k)
+        if not self._batch_saved:
+            self._apply()
+
+    def _properties_with_pending(self, pending):
+        props = dict(self._property_dict or {})
+        props.update(pending.get("_set_props", {}))
+        for k in pending.get("_delete_props", []):
+            props.pop(k, None)
+        return props
 
     def _apply(self):
         """
-        Sends the explicitly assigned attributes and the properties that differ from the cached ones.
+        Sends the explicitly assigned attributes and the explicitly set and deleted properties.
         """
         pending, self._pending = self._pending, {}
 
         assigned = dict((attr, value) for attr, value in pending.items() if attr in _MODIFY_ARGS)
         modify_args = dict((_MODIFY_ARGS[attr], value) for attr, value in assigned.items())
 
-        current_props = self._property_dict or {}
-        wanted_props = pending.get("_property_dict", current_props)
-        override_props = dict((k, v) for k, v in wanted_props.items() if current_props.get(k) != v)
-        delete_props = [k for k in current_props if k not in wanted_props]
-        if override_props:
-            modify_args["property_dict"] = override_props
-        if delete_props:
-            modify_args["delete_props"] = delete_props
+        if pending.get("_set_props"):
+            modify_args["property_dict"] = pending["_set_props"]
+        if pending.get("_delete_props"):
+            modify_args["delete_props"] = pending["_delete_props"]
 
         if modify_args:
             with self._get_connection() as lin:
@@ -126,7 +194,7 @@ class ResourceGroup(object):
 
             for attr, value in assigned.items():
                 setattr(self, attr, value)
-            self._property_dict = dict(wanted_props)
+            self._property_dict = self._properties_with_pending(pending)
 
         if "_nr_volumes" in pending:
             self._set_nr_volumes(pending["_nr_volumes"])
@@ -351,24 +419,22 @@ class ResourceGroup(object):
         """
         Returns the property dict of the ResourceGroup
 
-        :return: The property dict of a Resource Group.
-        Inside a ``with`` block the returned dict is the pending working copy, so changing it in place
-        (including ``del``) is applied on exit. Outside of it, a copy is returned and assigning a dict
-        merges the given keys into the existing properties.
+        Changing the returned dict in place (``props[k] = v``, ``del props[k]``, ``update()``, ...) sends
+        just that change, immediately or on exit of a ``with`` block, even if the cache already matches.
+        Assigning a dict merges into the existing properties and sends only the keys whose value differs, so
+        a dict read from here, changed and assigned back does not re-send the other properties.
 
         :return: The property dict of a Resource Group.
         :rtype: dict[str, str]
         """
-        if self._batch_saved:
-            return self._pending_property_dict()
-        return dict(self._property_dict or {})
+        return _PropertyDict(self, self._properties_with_pending(self._pending))
 
     @property_dict.setter
     def property_dict(self, property_dict):
-        props = self._pending_property_dict()
-        props.update(property_dict)
-        if not self._batch_saved:
-            self._apply()
+        current = self._properties_with_pending(self._pending)
+        changed = dict((k, v) for k, v in property_dict.items() if current.get(k) != v)
+        if changed:
+            self._change_properties(changed, [])
 
     def delete(self):
         """

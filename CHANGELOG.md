@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The auth token of `/var/lib/linstor.d/auth.json` is read again once the file changes and after a HTTP 401,
   so long-running clients keep working when the controller replaces the satellite token
+- ResourceGroup.property_dict returns a dict whose in-place changes are sent to the controller, use
+  `dict(rg.property_dict)` for a local copy
 
 ### Fixed
 
