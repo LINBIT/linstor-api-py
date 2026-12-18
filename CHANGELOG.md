@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The auth token of `/var/lib/linstor.d/auth.json` is read again once the file changes and after a HTTP 401,
+  so long-running clients keep working when the controller replaces the satellite token
+
 ## [1.30.1] - 2026-12-15
 
 ### Added

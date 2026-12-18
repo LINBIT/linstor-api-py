@@ -224,6 +224,8 @@ class Linstor(object):
 
     :param str ctrl_host: Linstor uri to the controller e.g. ``linstor://192.168.0.1``
     :param bool keep_alive: Tries to keep the connection alive
+    :param str auth_token: Authentication token for the controller. Without it the token of
+        ``/var/lib/linstor.d/auth.json`` is used, and read again whenever that file changes.
     """
     _node_types = [
         apiconsts.VAL_NODE_TYPE_CTRL,
@@ -323,17 +325,67 @@ class Linstor(object):
         # The bearer token is kept separate from the always-sent headers and only attached once we
         # know the connection is secure (see connect()), so we don't leak it in plaintext when
         # talking to a plain HTTP port that doesn't redirect to HTTPS.
-        self._auth_token = None
-        if auth_token:
-            self._auth_token = auth_token
-        elif os.path.exists(Linstor.AUTH_JSON_PATH):
-            with open(Linstor.AUTH_JSON_PATH) as auth_json_f:
-                auth_data = json.load(auth_json_f)
-                if "token" in auth_data:
-                    self._auth_token = auth_data["token"]
+        self._auth_token = auth_token if auth_token else None
+        self._send_auth_token = False
+        # A token of the caller stays fixed. The one of auth.json is replaced by the controller,
+        # e.g. whenever the satellite connects, so that file is read again once it changes.
+        self._auth_token_from_file = not auth_token
+        self._auth_json_stat = None
+        if self._auth_token_from_file and os.path.exists(Linstor.AUTH_JSON_PATH):
+            self._read_auth_json()
 
     def __del__(self):
         self.disconnect()
+
+    @classmethod
+    def _stat_key(cls, stat_result):
+        return stat_result.st_mtime_ns, stat_result.st_ino, stat_result.st_size
+
+    def _read_auth_json(self):
+        """
+        Reads the auth token from auth.json and remembers the state of the file it was read from.
+
+        :raises OSError: if the file can not be read
+        :raises ValueError: if the file is not valid json
+        """
+        with open(Linstor.AUTH_JSON_PATH) as auth_json_f:
+            auth_json_stat = self._stat_key(os.fstat(auth_json_f.fileno()))
+            auth_data = json.load(auth_json_f)
+        self._auth_token = auth_data.get("token")
+        self._auth_json_stat = auth_json_stat
+
+    def _reload_auth_token(self, force=False):
+        """
+        Reads the auth token from auth.json again, if the file changed since it was read.
+        If that fails the current token is kept, and so is a token passed by the caller.
+
+        :param bool force: read the file, even if it looks unchanged
+        :return: True if the token changed
+        :rtype: bool
+        """
+        if not self._auth_token_from_file:
+            return False
+        try:
+            if not force and self._stat_key(os.stat(Linstor.AUTH_JSON_PATH)) == self._auth_json_stat:
+                return False
+            old_token = self._auth_token
+            self._read_auth_json()
+        except (OSError, ValueError):
+            # A satellite that writes the file in place, instead of replacing it, leaves it empty for
+            # a moment. The file state is not remembered then and the next request reads it again.
+            return False
+        return self._auth_token != old_token
+
+    def _auth_token_replaced(self):
+        """
+        Checks after a HTTP 401, if auth.json has another token than the one that was rejected.
+
+        :return: True if a new token was loaded and the request should be sent again
+        :rtype: bool
+        """
+        if not self._send_auth_token or self.username:
+            return False
+        return self._reload_auth_token(force=True)
 
     def __enter__(self):
         if self._times_entered == 0:
@@ -486,13 +538,15 @@ class Linstor(object):
         """
         return self._ctrl_version and _parse_version(self._ctrl_version.rest_api_version) < _parse_version(version)
 
-    def _rest_request_base(self, apicall, method, path, body=None, reconnect=True):
+    def _rest_request_base(self, apicall, method, path, body=None, reconnect=True, auth_retry=True):
         """
 
         :param str apicall: linstor apicall strid
         :param str method: One of GET, POST, PUT, DELETE, OPTIONS
         :param str path: object path on the server
         :param Union[dict[str,Any], list[Any] body: body data
+        :param bool reconnect: connect and send the request again, if a keep alive connection broke
+        :param bool auth_retry: send the request again, if it got a HTTP 401 and auth.json has a new token
         :return: HTTP response object, except --curl is set, then None
         :rtype: Optional[HTTPResponse]
         """
@@ -500,12 +554,15 @@ class Linstor(object):
             self.__output_curl_command(method, path, body)
             return None
 
+        self._reload_auth_token()
         try:
             headers = {}
             headers.update(self._http_headers)
             if self.username:
                 auth_token = self.username + ":" + self.password
                 headers["Authorization"] = "Basic " + base64.b64encode(auth_token.encode()).decode()
+            elif self._auth_token and self._send_auth_token:
+                headers["Authorization"] = "Bearer " + self._auth_token
             self._rest_conn.request(
                 method=method,
                 url=path,
@@ -515,18 +572,18 @@ class Linstor(object):
         except socket.error as err:
             if self._keep_alive and reconnect:
                 self.connect()
-                return self._rest_request_base(apicall, method, path, body, reconnect=False)
+                return self._rest_request_base(apicall, method, path, body, reconnect=False, auth_retry=auth_retry)
             else:
                 raise LinstorNetworkError("Unable to send request to {hp}: {err}".format(hp=self._ctrl_host, err=err))
 
         try:
-            return self._rest_conn.getresponse()
+            response = self._rest_conn.getresponse()
         except socket.timeout:
             raise LinstorTimeoutError("Socket timeout, no data received for more than {t}s.".format(t=self._timeout))
         except socket.error as err:
             if self._keep_alive and reconnect:
                 self.connect()
-                return self._rest_request_base(apicall, method, path, body, reconnect=False)
+                return self._rest_request_base(apicall, method, path, body, reconnect=False, auth_retry=auth_retry)
             else:
                 raise LinstorNetworkError("Error reading response from {hp}: {err}".format(hp=self._ctrl_host, err=err))
         except BadStatusLine as err:  # python2 raises BadStatusLine on connection closed
@@ -534,9 +591,16 @@ class Linstor(object):
                 print("while connecting to {hp}: {err}; retrying...".format(hp=self._ctrl_host, err=repr(err)),
                       file=sys.stderr)
                 self.connect()
-                return self._rest_request_base(apicall, method, path, body, reconnect=False)
+                return self._rest_request_base(apicall, method, path, body, reconnect=False, auth_retry=auth_retry)
             else:
                 raise LinstorNetworkError("while connecting to {hp}: {err}".format(hp=self._ctrl_host, err=repr(err)))
+
+        if response.status == 401 and auth_retry and self._auth_token_replaced():
+            # the connection can only be used again after the answer was read
+            response.read()
+            response.close()
+            return self._rest_request_base(apicall, method, path, body, reconnect, auth_retry=False)
+        return response
 
     def _handle_response_error(self, response, method, path, raise_error=False):
         error_data_raw = self._decode_response_data(response)
@@ -839,10 +903,7 @@ class Linstor(object):
         # The redirect (if any) is now resolved, so decide once whether the bearer token may be
         # sent: over a plain HTTP connection it would be transmitted in plaintext, so only attach
         # it on a secure connection unless the user explicitly opted in via allow_insecure.
-        self._http_headers.pop("Authorization", None)
-        send_auth_token = is_https or self.allow_insecure
-        if self._auth_token and send_auth_token:
-            self._http_headers["Authorization"] = "Bearer " + self._auth_token
+        self._send_auth_token = is_https or self.allow_insecure
 
         try:
             self._rest_conn.connect()
@@ -853,7 +914,7 @@ class Linstor(object):
             raise LinstorNetworkError("Unable to connect to {hp}: {err}".format(hp=hosturl, err=err))
 
         # Warn only after connecting, so the stopped controllers of a controller list stay quiet.
-        if self._auth_token and not send_auth_token:
+        if self._auth_token and not self._send_auth_token:
             sys.stderr.write(
                 "Warning: not sending auth token over insecure connection to {h}, "
                 "use --allow-insecure-auth to override.\n".format(h=self._ctrl_host))
