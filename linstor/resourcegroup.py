@@ -2,11 +2,44 @@
 ResourceGroup module
 """
 
+import copy
+
 import linstor.errors
 from linstor.resource import _Client, Resource
 
+_MODIFY_ARGS = {
+    "_description": "description",
+    "_redundancy": "place_count",
+    "_storage_pool_list": "storage_pool",
+    "_do_not_place_with": "do_not_place_with",
+    "_do_not_place_with_regex": "do_not_place_with_regex",
+    "_replicas_on_same": "replicas_on_same",
+    "_replicas_on_different": "replicas_on_different",
+    "_x_replicas_on_different": "x_replicas_on_different",
+    "_diskless_on_remaining": "diskless_on_remaining",
+    "_layer_list": "layer_list",
+    "_provider_list": "provider_list",
+}
+
 
 class ResourceGroup(object):
+    """
+    A LINSTOR resource group, created on the controller if it does not exist yet.
+
+    Setting an attribute sends just that value to the controller, even if it equals the cached one.
+    Assigning ``None`` changes nothing. To apply several changes in a single request, use the object as a
+    context manager; the changes are sent when the outermost block exits. The changes made in a block that
+    raises are dropped, also in a nested block whose exception is caught::
+
+        with linstor.ResourceGroup("rg", existing_client=lin) as rg:
+            rg.redundancy = 3
+            rg.description = "three replicas"
+            rg.property_dict["DrbdOptions/Resource/quorum"] = "majority"
+            del rg.property_dict["Aux/obsolete"]
+
+    :raises LinstorError: If the controller rejects a change.
+    """
+
     def __init__(self, name, uri='linstor://localhost', existing_client=None, agent_info=""):
         self._name = name
         self._uri = uri
@@ -29,7 +62,74 @@ class ResourceGroup(object):
         self._nr_volumes = 0
         self._nr_volumes_default = 1
 
+        self._pending = {}
+        # pending changes as they were when each open ``with`` block was entered
+        self._batch_saved = []
+
         self._update_or_create()
+
+    def __enter__(self):
+        self._batch_saved.append(copy.deepcopy(self._pending))
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        saved = self._batch_saved.pop()
+        if exc_type is not None:
+            # also for a nested block whose exception is caught by an outer one
+            self._pending = saved
+        elif not self._batch_saved:
+            self._apply()
+        return False
+
+    def _get(self, attr):
+        # copies, so that changing a returned list or dict in place never alters the cache
+        if attr in self._pending:
+            return copy.deepcopy(self._pending[attr])
+        return copy.deepcopy(getattr(self, attr))
+
+    def _set(self, attr, value):
+        if value is None:
+            return
+        self._pending[attr] = copy.deepcopy(value)
+        if not self._batch_saved:
+            self._apply()
+
+    def _pending_property_dict(self):
+        if "_property_dict" not in self._pending:
+            self._pending["_property_dict"] = dict(self._property_dict or {})
+        return self._pending["_property_dict"]
+
+    def _apply(self):
+        """
+        Sends the explicitly assigned attributes and the properties that differ from the cached ones.
+        """
+        pending, self._pending = self._pending, {}
+
+        assigned = dict((attr, value) for attr, value in pending.items() if attr in _MODIFY_ARGS)
+        modify_args = dict((_MODIFY_ARGS[attr], value) for attr, value in assigned.items())
+
+        current_props = self._property_dict or {}
+        wanted_props = pending.get("_property_dict", current_props)
+        override_props = dict((k, v) for k, v in wanted_props.items() if current_props.get(k) != v)
+        delete_props = [k for k in current_props if k not in wanted_props]
+        if override_props:
+            modify_args["property_dict"] = override_props
+        if delete_props:
+            modify_args["delete_props"] = delete_props
+
+        if modify_args:
+            with self._get_connection() as lin:
+                rs = lin.resource_group_modify(self._name, **modify_args)
+            if not linstor.Linstor.all_api_responses_no_error(rs):
+                raise linstor.LinstorError('Could not modify resource group {}: {}'.format(
+                    self._name, linstor.Linstor.filter_api_call_response_errors(rs)[0]))
+
+            for attr, value in assigned.items():
+                setattr(self, attr, value)
+            self._property_dict = dict(wanted_props)
+
+        if "_nr_volumes" in pending:
+            self._set_nr_volumes(pending["_nr_volumes"])
 
     def _get_connection(self):
         if self._existing_client:
@@ -61,12 +161,11 @@ class ResourceGroup(object):
         :return: The description of a Resource Group.
         :rtype: str
         """
-        return self._description
+        return self._get("_description")
 
     @description.setter
     def description(self, description):
-        self._description = description
-        return self._modify_or_create("modify")
+        self._set("_description", description)
 
     @property
     def redundancy(self):
@@ -76,12 +175,11 @@ class ResourceGroup(object):
         :return: The redundancy of a Resource Group.
         :rtype: int
         """
-        return self._redundancy
+        return self._get("_redundancy")
 
     @redundancy.setter
     def redundancy(self, redundancy):
-        self._redundancy = redundancy
-        return self._modify_or_create("modify")
+        self._set("_redundancy", int(redundancy) if redundancy is not None else None)
 
     @property
     def storage_pool(self):
@@ -91,12 +189,13 @@ class ResourceGroup(object):
         :return: The storage_pool of a Resource Group.
         :rtype: str|list[str]
         """
-        return self._storage_pool_list
+        return self._get("_storage_pool_list")
 
     @storage_pool.setter
     def storage_pool(self, storage_pool):
-        self._storage_pool_list = storage_pool
-        return self._modify_or_create("modify")
+        if storage_pool is not None and not isinstance(storage_pool, list):
+            storage_pool = [storage_pool]
+        self._set("_storage_pool_list", storage_pool)
 
     @property
     def do_not_place_with(self):
@@ -106,12 +205,11 @@ class ResourceGroup(object):
         :return: The do_not_place_with of a Resource Group.
         :rtype: list[str]
         """
-        return self._do_not_place_with
+        return self._get("_do_not_place_with")
 
     @do_not_place_with.setter
     def do_not_place_with(self, do_not_place_with):
-        self._do_not_place_with = do_not_place_with
-        return self._modify_or_create("modify")
+        self._set("_do_not_place_with", do_not_place_with)
 
     @property
     def do_not_place_with_regex(self):
@@ -121,12 +219,11 @@ class ResourceGroup(object):
         :return: The do_not_place_with_regex of a Resource Group.
         :rtype: str
         """
-        return self._do_not_place_with_regex
+        return self._get("_do_not_place_with_regex")
 
     @do_not_place_with_regex.setter
     def do_not_place_with_regex(self, do_not_place_with_regex):
-        self._do_not_place_with_regex = do_not_place_with_regex
-        return self._modify_or_create("modify")
+        self._set("_do_not_place_with_regex", do_not_place_with_regex)
 
     @property
     def replicas_on_same(self):
@@ -136,12 +233,11 @@ class ResourceGroup(object):
         :return: The replicas_on_same of a Resource Group.
         :rtype: list[str]
         """
-        return self._replicas_on_same
+        return self._get("_replicas_on_same")
 
     @replicas_on_same.setter
     def replicas_on_same(self, replicas_on_same):
-        self._replicas_on_same = replicas_on_same
-        return self._modify_or_create("modify")
+        self._set("_replicas_on_same", replicas_on_same)
 
     @property
     def replicas_on_different(self):
@@ -151,7 +247,7 @@ class ResourceGroup(object):
         :return: The replicas_on_different of a Resource Group.
         :rtype: list[str]
         """
-        return self._replicas_on_different
+        return self._get("_replicas_on_different")
 
     @property
     def x_replicas_on_different(self):
@@ -161,17 +257,15 @@ class ResourceGroup(object):
         :return: The x_replicas_on_different of a Resource Group.
         :rtype: dict[str, int]
         """
-        return self._x_replicas_on_different
+        return self._get("_x_replicas_on_different")
 
     @replicas_on_different.setter
     def replicas_on_different(self, replicas_on_different):
-        self._replicas_on_different = replicas_on_different
-        return self._modify_or_create("modify")
+        self._set("_replicas_on_different", replicas_on_different)
 
     @x_replicas_on_different.setter
     def x_replicas_on_different(self, x_replicas_on_different):
-        self._x_replicas_on_different = x_replicas_on_different
-        return self._modify_or_create("modify")
+        self._set("_x_replicas_on_different", x_replicas_on_different)
 
     @property
     def diskless_on_remaining(self):
@@ -181,12 +275,11 @@ class ResourceGroup(object):
         :return: The diskless_on_remaining of a Resource Group.
         :rtype: bool
         """
-        return self._diskless_on_remaining
+        return self._get("_diskless_on_remaining")
 
     @diskless_on_remaining.setter
     def diskless_on_remaining(self, diskless_on_remaining):
-        self._diskless_on_remaining = diskless_on_remaining
-        return self._modify_or_create("modify")
+        self._set("_diskless_on_remaining", diskless_on_remaining)
 
     def _set_nr_volumes(self, nr_volumes):
         have = self._nr_volumes
@@ -219,11 +312,11 @@ class ResourceGroup(object):
         :return: The number of volumes of a Resource Group.
         :rtype: int
         """
-        return self._nr_volumes
+        return self._get("_nr_volumes")
 
     @nr_volumes.setter
     def nr_volumes(self, nr_volumes):
-        return self._set_nr_volumes(nr_volumes)
+        self._set("_nr_volumes", nr_volumes)
 
     @property
     def layer_list(self):
@@ -233,12 +326,11 @@ class ResourceGroup(object):
         :return: The layer list of a Resource Group.
         :rtype: list[str]
         """
-        return self._layer_list
+        return self._get("_layer_list")
 
     @layer_list.setter
     def layer_list(self, layer_list):
-        self._layer_list = layer_list
-        return self._modify_or_create("modify")
+        self._set("_layer_list", layer_list)
 
     @property
     def provider_list(self):
@@ -248,12 +340,11 @@ class ResourceGroup(object):
         :return: The provider list of a Resource Group.
         :rtype: list[str]
         """
-        return self._provider_list
+        return self._get("_provider_list")
 
     @provider_list.setter
     def provider_list(self, provider_list):
-        self._provider_list = provider_list
-        return self._modify_or_create("modify")
+        self._set("_provider_list", provider_list)
 
     @property
     def property_dict(self):
@@ -261,14 +352,23 @@ class ResourceGroup(object):
         Returns the property dict of the ResourceGroup
 
         :return: The property dict of a Resource Group.
+        Inside a ``with`` block the returned dict is the pending working copy, so changing it in place
+        (including ``del``) is applied on exit. Outside of it, a copy is returned and assigning a dict
+        merges the given keys into the existing properties.
+
+        :return: The property dict of a Resource Group.
         :rtype: dict[str, str]
         """
-        return self._property_dict
+        if self._batch_saved:
+            return self._pending_property_dict()
+        return dict(self._property_dict or {})
 
     @property_dict.setter
     def property_dict(self, property_dict):
-        self._property_dict = property_dict
-        return self._modify_or_create("modify")
+        props = self._pending_property_dict()
+        props.update(property_dict)
+        if not self._batch_saved:
+            self._apply()
 
     def delete(self):
         """
@@ -302,27 +402,9 @@ class ResourceGroup(object):
         with self._get_connection() as lin:
             return lin.resource_group_qmvs(self._name)
 
-    def _modify_or_create(self, what="modify"):
+    def _create(self):
         with self._get_connection() as lin:
-            fn = None
-            if what == "create":
-                fn = lin.resource_group_create
-            elif what == "modify":
-                fn = lin.resource_group_modify
-
-            fn(self._name,
-               description=self._description,
-               place_count=self._redundancy,
-               storage_pool=self._storage_pool_list,
-               do_not_place_with=self._do_not_place_with,
-               do_not_place_with_regex=self._do_not_place_with_regex,
-               replicas_on_same=self._replicas_on_same,
-               replicas_on_different=self._replicas_on_different,
-               x_replicas_on_different=self._x_replicas_on_different,
-               diskless_on_remaining=self._diskless_on_remaining,
-               layer_list=self._layer_list,
-               provider_list=self._provider_list,
-               property_dict=self._property_dict)
+            lin.resource_group_create(self._name)
 
         return True
 
@@ -353,7 +435,7 @@ class ResourceGroup(object):
         with self._get_connection() as lin:
             rgs = lin.resource_group_list_raise(filter_by_resource_groups=[self._name]).resource_groups
             if len(rgs) == 0:  # does not exist yet
-                self._modify_or_create("create")
+                self._create()
                 self._set_nr_volumes(self._nr_volumes_default)
 
         return self._update()

@@ -8,10 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- ResourceGroup can be used as a context manager to apply several changes in one request
+
 ### Changed
 
 - The auth token of `/var/lib/linstor.d/auth.json` is read again once the file changes and after a HTTP 401,
   so long-running clients keep working when the controller replaces the satellite token
+
+### Fixed
+
+- ResourceGroup setters send only the assigned values instead of all cached fields, and raise LinstorError
+  if the controller rejects them
 
 ## [1.30.1] - 2026-12-15
 
