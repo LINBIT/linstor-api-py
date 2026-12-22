@@ -1,3 +1,16 @@
+python-linstor (1.30.2-1) experimental; urgency=medium
+
+  [ Rene Peinthor ]
+  * Read the auth token of auth.json again after it changes
+  * Add definition_size to Volume, usable_size for volumes without DRBD
+
+  [ Moritz Tanner ]
+  * Send only assigned ResourceGroup values, batched
+  * Add batched writes and update() to KV
+  * Apply in-place ResourceGroup property changes
+
+ -- Rene Peinthor <rene.peinthor@linbit.com>  Tue, 22 Dec 2026 12:09:39 +0000
+
 python-linstor (1.30.1-1) experimental; urgency=medium
 
   [ Rene Peinthor ]

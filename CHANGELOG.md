@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.30.2] - 2026-12-22
+
 ### Added
 
 - ResourceGroup can be used as a context manager to apply several changes in one request
